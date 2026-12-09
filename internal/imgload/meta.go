@@ -22,6 +22,10 @@ type Meta struct {
 	// when the file is one, so that the image is its embedded preview;
 	// "" for every other file.
 	Raw string
+	// Anim is the animation when the file is an animated GIF, WebP or PNG
+	// (the image is then its first frame). Only the decode fills it (Loader,
+	// not ReadMeta), since it holds the decoded frames.
+	Anim *Anim
 }
 
 // metaPrefix bounds how much of a file ReadMeta looks at: segment and

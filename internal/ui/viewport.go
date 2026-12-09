@@ -158,6 +158,27 @@ func (v *viewport) changed() {
 
 // SetImage shows img (opaque says whether it has no transparent pixels).
 func (v *viewport) SetImage(img *image.NRGBA, opaque bool) {
+	v.swapImage(img, opaque)
+	b := img.Bounds()
+	v.view.SetImage(float64(b.Dx()), float64(b.Dy()))
+	v.msg.Hide()
+	v.changed()
+}
+
+// SetFrame shows the next frame of an animation: img replaces the image
+// shown, which has the same size, and the view (mode, zoom, pan, rotation)
+// stays as it is. Anything else goes to SetImage.
+func (v *viewport) SetFrame(img *image.NRGBA, opaque bool) {
+	if v.img == nil || img == nil || img.Bounds().Size() != v.img.Bounds().Size() {
+		v.SetImage(img, opaque)
+		return
+	}
+	v.swapImage(img, opaque)
+	v.raster.Refresh()
+}
+
+// swapImage makes img the image rendered, with a fresh mip chain.
+func (v *viewport) swapImage(img *image.NRGBA, opaque bool) {
 	v.dropMips()
 	if img != nil {
 		var c *mipChain
@@ -172,10 +193,6 @@ func (v *viewport) SetImage(img *image.NRGBA, opaque bool) {
 	}
 	v.img = img
 	v.opaque = opaque
-	b := img.Bounds()
-	v.view.SetImage(float64(b.Dx()), float64(b.Dy()))
-	v.msg.Hide()
-	v.changed()
 }
 
 // SetRot turns the view to rotation q (see View.SetRot) and redraws if

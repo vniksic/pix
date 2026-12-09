@@ -46,12 +46,17 @@ type entry struct {
 	elem  *list.Element // position in lru once finished and cached
 }
 
-// size is the cache cost of a finished entry: its pixel bytes.
+// size is the cache cost of a finished entry: its pixel bytes, an
+// animation's frames included.
 func (e *entry) size() int64 {
-	if e.img == nil {
-		return 0
+	var n int64
+	if e.img != nil {
+		n += int64(len(e.img.Pix))
 	}
-	return int64(len(e.img.Pix))
+	if e.meta.Anim != nil {
+		n += e.meta.Anim.Bytes()
+	}
+	return n
 }
 
 // NewLoader keeps at most capacity decoded images (recommend 6), and at

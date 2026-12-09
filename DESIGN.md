@@ -10,7 +10,7 @@ Module name: `pix`. Binary: `pix`. Go 1.26 (go.mod already set up, deps fetched)
 
     main.go                 flags, wiring, exit codes
     internal/scan/          directory listing (flat or recursive), image sniffing, natural sort, labels, age filter, dir watch
-    internal/imgload/       decoding (all formats), EXIF orientation and date taken, async LRU cache
+    internal/imgload/       decoding (all formats), animations, EXIF orientation and date taken, async LRU cache
     internal/camraw/        camera raw containers: the embedded JPEG previews, orientation, date taken
     internal/fileops/       copying marked files out, freedesktop trash, permanent delete, opening in another program
     internal/clipboard/     image/text copy via wl-copy (Wayland) or xclip (X11)
@@ -201,7 +201,9 @@ package imgload
 // x/image/bmp, gen2brain/heic, gen2brain/avif, gen2brain/jpegxl), then
 // applies EXIF orientation (rwcarlsen/goexif) for JPEG/TIFF/WebP where present.
 // Result is always *image.NRGBA (convert if needed) so the renderer has
-// one fast path. Animated GIF: first frame only.
+// one fast path. An animated GIF, WebP or PNG (APNG) decodes to its
+// first frame here; the loader's Meta.Anim carries the animation (see
+// "Animations" below).
 // A camera raw file (camraw.Parse says so; checked first, by content, so
 // a raw file with a TIFF header never reaches x/image/tiff) is read only
 // where its structure and preview are, not whole: the image is the
@@ -233,6 +235,8 @@ type Meta struct {
     Taken time.Time // EXIF DateTimeOriginal (fallback: DateTime); zero when absent
     Raw   string    // camera raw format (camraw.Info.Format) when the image is a
                     // raw file's embedded preview; "" otherwise
+    Anim  *Anim     // the animation, when the file is an animated GIF, WebP or
+                    // APNG; filled by the loader's decode only (never ReadMeta)
 }
 
 // ReadMeta parses only the EXIF block (JPEG APP1, TIFF, WebP EXIF chunk,
@@ -249,11 +253,58 @@ func (l *Loader) Prefetch(paths ...string)
 // Invalidate drops path from the cache (used after dir rescans when mtime changed).
 func (l *Loader) Invalidate(path string)
 
-// SetByteBudget caps cached pixel bytes (sum of len(img.Pix); default
+// SetByteBudget caps cached pixel bytes (sum of len(img.Pix), an
+// animation's frames included; default
 // DefaultByteBudget = 1.5 GiB) on top of the count cap. LRU entries beyond
 // either cap are evicted; the image last asked for by Get is always kept.
 func (l *Loader) SetByteBudget(n int64)
 ```
+
+#### Animations
+
+```go
+// Anim is a decoded animation; never modified, so players may share it.
+type Anim struct {
+    W, H   int     // canvas size, before Orient
+    Frames []Frame
+    Loops  int     // times the whole animation plays; 0 = forever
+    Orient int     // EXIF orientation applied to every canvas (WebP)
+}
+type Frame struct {
+    Img     *image.NRGBA  // the frame's own pixels; Img.Rect is its place on the canvas
+    Delay   time.Duration // <= 10ms counts as 100ms, as in browsers
+    Blend   bool          // alpha-composite over the canvas; false: replace its area
+    Dispose Dispose       // DisposeNone, DisposeBackground (clear to transparent),
+                          // DisposePrevious (back to the canvas before the frame)
+}
+func (a *Anim) Play() *Player
+// Next returns a new canvas (never modified afterwards) with the next frame,
+// oriented, and its delay; after the last frame it starts over from a clear
+// canvas, and ok is false once the animation has played Loops times.
+func (p *Player) Next() (img *image.NRGBA, delay time.Duration, ok bool)
+```
+
+decodeAnim (in decodeFile, before the still decoders) recognises the
+three formats by content: GIF by image/gif.DecodeAll (LoopCount 0 =
+forever, -1 = once, n = n+1 plays); WebP by its VP8X animation flag, the
+ANIM loop count and the ANMF frames, each decoded by x/image/webp from a
+standalone WebP made of its chunks (VP8L, VP8, or VP8X+ALPH+VP8); APNG by
+its acTL chunk, each fcTL frame decoded by image/png from a standalone PNG
+(IHDR with the frame's size, PLTE, tRNS, its IDAT or fdAT data; an IDAT
+before the first fcTL is a default image, not a frame). The canvas starts
+transparent and background disposal clears to transparent (the WebP
+background colour and the GIF background index are ignored, as browsers
+do). Frames keep only their own area, so a screen recording that changes a
+few lines costs little memory; the player composes each canvas from the
+one before (a copy, then the frame), in about a millisecond for 1400×900.
+The frames are sized from the container before anything is decoded (for
+GIF a walk of its blocks, gifFrameCost): beyond maxAnimBytes (512 MiB of
+frame pixels) the file is decoded still, as before. A still GIF or PNG, or
+an animation of one frame, is no animation. If the animation fails to
+decode the still decoder is tried; if that fails too, the animation's
+error (which names the frame) is reported. Animated AVIF, JPEG XL and HEIC
+are not played: their decoders' DecodeAll decodes every frame, full size,
+with no way to bound it first.
 
 ### internal/camraw
 
@@ -520,6 +571,17 @@ View lock (`l`, View.Locked): while locked, changing image keeps the mode,
 scale, rotation and pan offsets instead (offsets clamped for the new image
 size; Fit re-fits with the kept rotation, enlarging if it was), so a series of shots can be
 compared at the same spot. "loading"/error messages keep the rotation too.
+
+Animation (viewer.startAnim): once an image with Meta.Anim is installed,
+a goroutine of its own composes each next frame (Player.Next) while the
+one before is on screen, waits out the delay, and puts it up via fyne.Do
+with viewport.SetFrame, which swaps the pixels (new mip chain) and keeps
+the view as it is (mode, scale, pan, rotation, lock); the next delay
+counts from then, so a slow main goroutine slows the animation rather than
+queueing frames. stopAnim (show, showNone, quitting) closes the playback's
+channel; a frame already queued checks that its playback is still the
+current one before it is shown. An animation with a loop count stops on
+its last frame. Ctrl+C copies the frame on screen.
 
 Remembered rotation: `[` / `]` (and `m`, marking: "this one, as shown")
 store the resulting rotation (0..3, 0

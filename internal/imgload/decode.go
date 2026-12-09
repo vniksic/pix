@@ -34,7 +34,11 @@ const maxPixels = 1 << 28 // 268 MP, ~1 GiB as NRGBA
 // x/image/bmp, gen2brain/heic, gen2brain/avif, gen2brain/jpegxl), then
 // applies EXIF orientation (rwcarlsen/goexif) for JPEG/TIFF/WebP where present.
 // Result is always *image.NRGBA (convert if needed) so the renderer has
-// one fast path. Animated GIF: first frame only.
+// one fast path. An animated GIF, WebP or PNG is decoded whole by
+// decodeAnim when its frames fit maxAnimBytes (Meta.Anim, the result being
+// its first frame); beyond that, or when the animation cannot be decoded,
+// the result is the still image the format's decoder gives (for GIF and
+// PNG the first frame or default image).
 //
 // HEIC, AVIF and JPEG XL orientation is applied by their decoders. The
 // result's bounds always start at (0,0).
@@ -82,8 +86,19 @@ func decodeFile(path string, meta *Meta) (img *image.NRGBA, err error) {
 	if meta != nil {
 		*meta = metaFrom(bytes.NewReader(data), int64(len(data)))
 	}
+	a, animErr := decodeAnim(data)
+	if a != nil {
+		if meta != nil {
+			meta.Anim = a
+		}
+		first, _, _ := a.Play().Next()
+		return first, nil
+	}
 	m, format, err := decodeBytes(data)
 	if err != nil {
+		if animErr != nil {
+			return nil, animErr // more to the point than the still decoder's error
+		}
 		return nil, err
 	}
 	out := toNRGBA(m)
