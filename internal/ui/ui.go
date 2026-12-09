@@ -164,6 +164,10 @@ type viewer struct {
 	// deleted.
 	rots map[string]int
 
+	// animStop is closed to end the playback of the animation shown (see
+	// startAnim); nil when none plays.
+	animStop chan struct{}
+
 	reqMu      sync.Mutex // guards reqPending and reqBusy (shared with the load goroutine)
 	reqPending *loadReq
 	reqBusy    bool
@@ -248,6 +252,7 @@ func Run(opts Options) error {
 		// read it once the loop is over.
 		u.quitting = true
 		u.clearPending()
+		u.stopAnim()
 		u.final = make([]string, len(u.entries))
 		for i, e := range u.entries {
 			u.final[i] = e.Path
@@ -478,6 +483,7 @@ func (u *viewer) show(i int) {
 	e := u.entries[i]
 	u.win.SetTitle(e.Label)
 	u.syncList()
+	u.stopAnim()
 
 	u.loadToken++
 	tok := u.loadToken
@@ -569,11 +575,64 @@ func (u *viewer) loadLoop() {
 				// overrides the one the lock carried over.
 				v := &u.vp.view
 				u.vp.SetRot(rotationFor(u.rots, e.Path, v.Locked, v.Rot))
+				if meta.Anim != nil {
+					u.startAnim(meta.Anim)
+				}
 			}
 			u.updateStatus()
 			// Also after an error, so a broken file does not stall a held key.
 			u.schedulePending()
 		})
+	}
+}
+
+// startAnim plays a on the viewport, whose image is a's first frame, until
+// stopAnim. Each frame is composed on a goroutine of its own while the one
+// before it is on screen, then put up on the main goroutine (SetFrame, which
+// keeps the view), and its delay counts from then. An animation that plays
+// a limited number of times stops on its last frame.
+func (u *viewer) startAnim(a *imgload.Anim) {
+	u.stopAnim()
+	stop := make(chan struct{})
+	u.animStop = stop
+	p := a.Play()
+	p.Next() // the first frame, already on screen
+	due := time.Now().Add(a.Frames[0].Delay)
+	go func() {
+		for {
+			img, delay, ok := p.Next()
+			if !ok {
+				return
+			}
+			opaque := img.Opaque()
+			t := time.NewTimer(time.Until(due))
+			select {
+			case <-stop:
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			shown := make(chan bool, 1)
+			fyne.Do(func() {
+				live := u.animStop == stop && !u.quitting
+				if live {
+					u.vp.SetFrame(img, opaque)
+				}
+				shown <- live
+			})
+			if !<-shown {
+				return
+			}
+			due = time.Now().Add(delay)
+		}
+	}()
+}
+
+// stopAnim ends the playback of the animation shown, if any.
+func (u *viewer) stopAnim() {
+	if u.animStop != nil {
+		close(u.animStop)
+		u.animStop = nil
 	}
 }
 
@@ -832,6 +891,7 @@ func mergeListing(cur, partial []scan.Entry, sort scan.Sort) []scan.Entry {
 // a scan may still find some.
 func (u *viewer) showNone() {
 	u.clearPending()
+	u.stopAnim()
 	u.idx = 0
 	u.loadToken++
 	u.loading, u.loadSlow = false, false

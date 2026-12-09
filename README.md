@@ -22,6 +22,11 @@ files never show up in the list. Formats: JPEG (with EXIF orientation), PNG,
 GIF, WebP, TIFF, BMP, HEIC, AVIF, JPEG XL, and camera raw files: Canon CR2
 and CR3, Sony ARW, Nikon NEF, DNG, Pentax PEF, Olympus ORF, Panasonic RW2,
 Fujifilm RAF.
+Animated GIF, WebP and PNG (APNG) files play, looping as the file says
+(forever, or a set number of times, stopping on the last frame); zooming,
+panning and rotating work while they play. An animation whose frames
+would take more than 512 MB of memory is shown still, as its first frame.
+Animated AVIF and JPEG XL files are not played.
 Of a raw file pix shows the largest JPEG preview the camera embedded in it,
 turned by the raw file's orientation; it does not develop the sensor data.
 That preview is full size for most cameras but smaller for some (older
